@@ -10,7 +10,7 @@ layout, panels and colours survive the update.
 
 | | |
 |---|---|
-| **Server** | `confluence.py` v8.0.1 |
+| **Server** | `confluence.py` v8.1.0 |
 | **pip install** | _none_ — standard library only (HTTP via stdlib `urllib`) |
 | **Platform** | any |
 | **Writes to disk** | only when you ask: a saved page (Markdown, `H:\Eva\knowledge\confluence`) or a downloaded attachment (`H:\Eva\documents\<type>`) |
@@ -183,7 +183,7 @@ not offered at all, and the server sends nothing but GET requests. With it on:
 |---|---|
 | `confluence_create_page` | A new page in a space, optionally under a parent (`parent_id` or `parent_title`) |
 | `confluence_replace_text` | Changes **words, figures, dates and status lozenges in place**, anywhere on a page: only the characters you name change, so the layout, panels and their colours, coloured text, highlighted cells and every macro stay exactly as they were. The tool for refreshing a designed page from a spreadsheet. See [Changing data without breaking the design](#changing-data-without-breaking-the-design) |
-| `confluence_update_table` | Changes **cells of one table in place** — finds rows by a column value and sets other columns, and/or adds rows — so the table keeps its widths, colours and merged cells, and any macro it sits in (table filter, column, section, expand) is untouched. See [Tables](#tables) |
+| `confluence_update_table` | Changes **cells of one table in place** — finds rows by a column value or row number and sets other columns, changes just some words in a cell or adds to the end of one, and/or adds rows — so the table keeps its widths, colours and merged cells, and any macro it sits in (table filter, column, section, expand) is untouched. See [Tables](#tables) |
 | `confluence_update_section` | Changes **one section** — found by its heading text, or a panel/expand title — and sends the rest of the page back byte-for-byte. `mode`: `replace` (default), `append` or `prepend`. The right tool for "rewrite the Director's notes on page 1234". A replace that would drop formatting in the section is refused - see below |
 | `confluence_append_to_page` | Adds content to the **end** (or `position: "start"`) of a page, keeping everything already on it byte-for-byte — macros, layouts and all. The safe way to add minutes, actions or a new section |
 | `confluence_update_page` | **Replaces** a page's whole body and/or its title (Confluence keeps the old version in the page history). For a full rewrite only; a body that would drop the page's formatting is refused - see below |
@@ -296,9 +296,12 @@ formatting. So tables have their own pair of tools:
   page, whatever it is nested in: its **number**, the **heading** above it, the
   **macros around it**, its **column names** and its rows. Merged cells show as
   `^`; a status lozenge is shown by its label and marked `[status]`, a date
-  lozenge by its date and marked `[date]`, and a cell holding other rich
-  content (a macro, an emoticon, a link, a nested table) is marked `[macro]`.
-  Pass `table` to see one table with up to 200 rows.
+  lozenge by its date and marked `[date]`, a cell holding a bullet or
+  numbered list is marked `[list]`, and a cell holding other rich content (a
+  macro, an emoticon, a mention, a page link, a nested table) is marked
+  `[macro]`. The first column, `#`, numbers the rows under the header - the
+  number `confluence_update_table` takes as `"row"`. Pass `table` to see one
+  table with up to 200 rows.
 - **`confluence_update_table`** (writing on) edits one table **in place**. Only
   the text inside the cells you name changes; every tag of the table and every
   macro around it goes back exactly as it was. A cell's own formatting stays
@@ -311,7 +314,9 @@ formatting. So tables have their own pair of tools:
   "table": "Budget",
   "updates": [
     {"match": {"Item": "Travel"}, "set": {"Q3": 120, "Q4": 95}},
-    {"match": {"Item": "Hotels"}, "set": {"Q3": "1,250"}}
+    {"match": {"Item": "Hotels"}, "set": {"Q3": "1,250"}},
+    {"row": 4, "set": {"Notes": {"find": "TBC", "replace": "Approved"}}},
+    {"match": {"Item": "Training"}, "set": {"Notes": {"append": "Venue booked"}}}
   ],
   "add_rows": [{"Item": "Training", "Q3": 40, "Q4": 40}]
 }
@@ -325,19 +330,45 @@ formatting. So tables have their own pair of tools:
   only one column has it. A 1-based column number works too.
 - **Rows** are found by `match` (every column given must match). Text matching
   ignores case and spacing; numbers compare as numbers, so `1250` matches
-  `1,250`. More than one matching row is refused unless that update sets
-  `"all_matches": true`.
+  `1,250`. When nothing matches exactly, a value matches words **within** the
+  cell, so `{"Item": "Book travel"}` finds "Book travel for the Sydney
+  conference" (the reply says it matched on part of the text). More than one
+  matching row is refused - listing the row numbers - unless that update sets
+  `"all_matches": true`. Or pick a row by number: `{"row": 3, "set": {...}}`,
+  using the `#` column from `confluence_list_tables`.
+- **Changing some words in a cell** (new in 8.1.0): set the cell to
+  `{"find": "pending", "replace": "booked"}`. Only those characters change, so
+  the cell's bold label, links, @mentions, list and lozenges stay, and it works
+  in a `[macro]` or `[list]` cell. Because the row and column pick the cell
+  out, it is also the way to change text like `TBC` or `Yes` that appears in
+  other rows too, which `confluence_replace_text` would refuse as ambiguous.
+  `"all_matches": true` inside it changes every match in that one cell.
+- **Adding to a cell:** `{"append": "Hotel booked"}` adds a line at the end of
+  the cell, or a new bullet when the cell ends in a list (`"b\n- c"` adds two),
+  and leaves everything already there untouched - mentions and macros
+  included.
+- **Several lines and lists:** a whole-cell value with line breaks becomes one
+  paragraph per line, and `- ` / `1. ` lines become a bullet or numbered list -
+  in `updates` and `add_rows` alike.
 - **Status and date cells keep their lozenge.** A `[status]` cell takes a new
   label (`"At risk"`) or a label and colour (`{"text": "At risk", "colour":
   "Yellow"}`); a `[date]` cell takes a date (`"2026-10-26"`). Rows can be
   matched by either too: `{"match": {"RAG": "Done"}}`, `{"match": {"Due":
   "2026-10-01"}}`.
+- **Formatting is not lost by accident.** A whole-cell value that would drop
+  the cell's bold, italics, link, coloured text, line breaks or list - "**Note:**
+  Hotel pending" set to "Hotel booked" - is refused, naming what would go; use
+  `find`/`replace` or `append` instead, or pass `allow_formatting_loss: true`
+  once the user agrees. A single wrapper around the whole value
+  (`<strong>100</strong>`) is still kept automatically, as before.
 - **All or nothing.** Every change is checked before any is made. An unknown
-  column, a row that matches nothing, an ambiguous match, a merged cell (it
-  would change two rows), a word for a `[date]` cell, or a `[macro]` cell
-  (unless `allow_macro_removal: true`) stops the call, and the page is not
-  saved. To change the words in a `[macro]` cell and keep the rest - `⚠ Late`
-  to `⚠ Slipping` - use `confluence_replace_text`.
+  column, a row that matches nothing (the error lists what the column holds),
+  an ambiguous match, a merged cell (it would change two rows), the same cell
+  changed twice in one call, a word for a `[date]` cell, a whole-cell value
+  for a `[macro]` cell (unless `allow_macro_removal: true`), or a formatting
+  loss stops the call, and the page is not saved. To change the words in a
+  `[macro]` cell and keep the rest - `⚠ Late` to `⚠ Slipping` - set it to
+  `{"find": "Late", "replace": "Slipping"}`.
 - **New rows** go at the bottom and copy the last row's cells, so they pick up
   its formatting, and its status and date lozenges, filled with the new row's
   values; any other macro in that row is not copied. If the last row has

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 r"""
-confluence.py (v8.0.1) - A single-file MCP (Model Context Protocol) server
+confluence.py (v8.1.0) - A single-file MCP (Model Context Protocol) server
 for querying - and, when switched on, writing to - ONE OR TWO Confluence Data
 Center instances (tested against the 9.x v1 REST API) using only the Python 3
 standard library.
@@ -83,10 +83,24 @@ Five ways to change an existing page, from safest to bluntest:
     colours and merged cells. Columns are named by the header row; a two-row
     header ("FY26" over "Q3" and "Q4") gives "FY26 Q3", and "Q3" alone works
     when unambiguous. Rows are found by a column's value (numbers compare as
-    numbers, so "1,200" matches 1200). Every change is validated before any is
-    made: an ambiguous row, an unknown column, a merged cell or a cell holding
-    other rich content (a macro, an emoticon, a link) stops the whole call and
-    nothing is saved. A cell holding just a status lozenge takes a new label,
+    numbers, so "1,200" matches 1200; when nothing matches exactly, words
+    WITHIN a cell match, so a few words pick out a long description) or by
+    "row": n, the number confluence_list_tables shows in its '#' column.
+    A cell's new value can be (v8.1.0):
+      - the whole new content - several lines become paragraphs, and '- ' /
+        '1. ' lines a list;
+      - {"find": ..., "replace": ...} - only those words change, the way
+        confluence_replace_text works, so bold, links, @mentions, lists and
+        lozenges in the cell stay; the row and column make text that repeats
+        across rows ("TBC") unambiguous;
+      - {"append": ...} - a new line at the end, or a new bullet when the
+        cell ends in a list, with everything already there kept.
+    Every change is validated before any is made: an ambiguous row, an
+    unknown column, a merged cell, the same cell twice, a whole value for a
+    cell holding other rich content (a macro, an emoticon, a link), or a
+    whole value that would lose the cell's bold, link, colour or list
+    (allow_formatting_loss overrides that once the user agrees) stops the
+    whole call and nothing is saved. A cell holding just a status lozenge takes a new label,
     or {"text": label, "colour": colour}, and one holding just a date takes a
     new date (YYYY-MM-DD): the lozenge stays and only what is in it changes.
     New rows copy the last row's cells, and so its formatting - and its status
@@ -388,7 +402,7 @@ config (every setting, tokens included, goes in the environment):
 
 # Semantic version of this server. Bump on EVERY change (see CLAUDE.md):
 # MAJOR = breaking config/tool change, MINOR = new feature, PATCH = fix.
-__version__ = "8.0.1"
+__version__ = "8.1.0"
 
 import argparse
 import base64
@@ -1854,9 +1868,24 @@ _CELL_WRAPPERS = ("p", "strong", "b", "em", "i", "u", "span", "code", "sub", "su
                   "ac:inline-comment-marker")
 # Markup inside a cell that a text replacement would destroy. A date lozenge
 # (<time>) and an emoticon are on the list because they have no text of their
-# own: replacing the cell's text used to drop them without a word.
+# own: replacing the cell's text used to drop them without a word. A bullet
+# or numbered list is NOT (since 8.1.0): a new value written as Markdown
+# bullets rebuilds it, and one that would flatten it is caught by the
+# formatting check in update_table instead.
 _CELL_RICH_RE = re.compile(r"<(ac:structured-macro|ac:macro|ac:task-list|ac:image|ac:link|"
-                           r"ac:emoticon|time\b|table|ul|ol|ri:)", re.I)
+                           r"ac:emoticon|time\b|table|ri:)", re.I)
+# Inline and list formatting a whole-cell replacement could quietly drop: a
+# bold label, a link, a coloured span, a list. Compared by PRESENCE before and
+# after, so a list going from three items to two is fine and a list turned
+# into a sentence is not.
+_CELL_FORMAT_TAGS = ("strong", "b", "em", "i", "u", "s", "del", "span", "a", "code",
+                     "sub", "sup", "ul", "ol", "br", "ac:inline-comment-marker")
+_CELL_FORMAT_NAMES = {"strong": "bold", "b": "bold", "em": "italics", "i": "italics",
+                      "u": "underline", "s": "strikethrough", "del": "strikethrough",
+                      "span": "coloured or styled text", "a": "a link", "code": "code",
+                      "sub": "subscript", "sup": "superscript", "ul": "a bullet list",
+                      "ol": "a numbered list", "br": "line breaks",
+                      "ac:inline-comment-marker": "an inline comment"}
 # One status lozenge (a status macro holds no other macro, so the first end
 # tag is its own), and one date lozenge.
 _STATUS_MACRO_RE = re.compile(
@@ -2006,6 +2035,7 @@ def storage_tables(raw):
                     "start": cell_el["inner_start"], "end": cell_el["inner_end"],
                     "text": _visible_text(inner),
                     "rich": bool(_CELL_RICH_RE.search(inner)),
+                    "list": bool(re.search(r"<(ul|ol)\b", inner, re.I)),
                     "special": _cell_special(inner),
                     "colspan": span(cell_el, "colspan"),
                     "rowspan": span(cell_el, "rowspan"),
@@ -2157,6 +2187,88 @@ def _replace_cell_text(inner, new_markup):
     return prefix + new_markup + suffix
 
 
+def _is_block_value(text):
+    """
+    Whether a new cell value is several lines or a list - and so needs
+    paragraphs or list markup rather than one run of inline text. A single
+    line starting '- ' (or '1. ') is a one-item list.
+    """
+    return "\n" in text or "\r" in text or bool(_LIST_RE.match(text))
+
+
+def _cell_block_markup(text, task_start=1):
+    """
+    A multi-line or list cell value as storage markup. Every line is its own
+    paragraph - in a cell, a line break the user typed is meant to show - and
+    consecutive '- ' / '1. ' lines become one list. (Plain Markdown would join
+    two plain lines into one paragraph, and fold a line after a list into its
+    last item.)
+    """
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    spaced = []
+    for line in lines:
+        if not line.strip():
+            continue
+        if spaced:
+            prev = spaced[-1]
+            # Keep list items (and indented sub-items) together; separate
+            # everything else with a blank line so it is its own paragraph.
+            if not (_LIST_RE.match(prev) and (_LIST_RE.match(line) or line[:1].isspace())):
+                spaced.append("")
+        spaced.append(line)
+    return markdown_to_storage("\n".join(spaced), task_start=task_start)
+
+
+def _cell_format_lost(old_inner, new_inner):
+    """
+    The inline or list formatting (by kind, e.g. 'bold', 'a bullet list') a
+    cell has now and would not have after a whole-cell replacement.
+    """
+    def kinds(fragment):
+        masked = _mask_cdata(fragment or "")
+        found = set()
+        for tag in _CELL_FORMAT_TAGS:
+            if re.search(r"<{}(?=[\s/>])".format(re.escape(tag)), masked, re.I):
+                found.add(_CELL_FORMAT_NAMES[tag])
+        return found
+    return sorted(kinds(old_inner) - kinds(new_inner))
+
+
+def _append_to_cell(inner, text, task_start=1):
+    """
+    A cell's content with 'text' added at the end, keeping everything already
+    there byte-for-byte. A cell ending in a list gets new list items when the
+    text is plain lines or '- ' bullets; a cell of paragraphs gets new
+    paragraphs; a cell of bare text gets a line break and the new text.
+    """
+    core = inner.rstrip()
+    trailing = inner[len(core):]
+    lines = [line.strip() for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+             if line.strip()]
+    if not lines:
+        raise ConfluenceError("'append' is empty.")
+    last_list = re.search(r"</(ul|ol)>$", core, re.I)
+    if last_list and all(_LIST_RE.match(line) or not line.startswith(("#", ">", "|"))
+                         for line in lines):
+        items = "".join("<li>{}</li>".format(_inline_markdown(
+            _LIST_RE.match(line).group(3) if _LIST_RE.match(line) else line))
+            for line in lines)
+        return core[:last_list.start()] + items + core[last_list.start():] + trailing
+    if not _plain(core) and not _CELL_RICH_RE.search(core):
+        # An empty cell: the appended text is all there is.
+        return (_cell_block_markup(text, task_start) if _is_block_value(text)
+                else "<p>{}</p>".format(_inline_markdown(lines[0])))
+    if re.search(r"<(p|ul|ol|div|h[1-6]|table|blockquote|ac:structured-macro|ac:task-list)\b",
+                 core, re.I):
+        return core + _cell_block_markup(text, task_start) + trailing
+    # Bare inline text: a line break keeps it a single paragraph's worth of
+    # markup, as the Confluence editor itself would. A list appended to bare
+    # text has to be a block of its own.
+    if any(_LIST_RE.match(line) for line in lines):
+        return core + _cell_block_markup(text, task_start) + trailing
+    return core + "".join("<br/>" + _inline_markdown(line) for line in lines) + trailing
+
+
 def render_tables(tables, only=None, max_rows=50):
     """Tables as text: where each sits, its columns, and its rows."""
     out = []
@@ -2172,7 +2284,9 @@ def render_tables(tables, only=None, max_rows=50):
             "{} {}".format(i + 1, col["name"] or "(blank)") for i, col in enumerate(t["columns"])))
         shown = t["grid"][:max_rows + t["header_rows"]]
         for r, line in enumerate(shown):
-            cells = []
+            # The leading '#' column is the row number confluence_update_table
+            # takes as "row" (1 = the first row under the header).
+            cells = ["#" if r < t["header_rows"] else str(r - t["header_rows"] + 1)]
             for cell in line:
                 if cell is None:
                     cells.append("")
@@ -2181,7 +2295,8 @@ def render_tables(tables, only=None, max_rows=50):
                 elif cell["special"]:
                     cells.append(cell["text"] + " [{}]".format(cell["special"]))
                 else:
-                    cells.append(cell["text"] + (" [macro]" if cell["rich"] else ""))
+                    cells.append(cell["text"] + (" [macro]" if cell["rich"]
+                                                 else " [list]" if cell.get("list") else ""))
             out.append("| " + " | ".join(c.replace("|", "\\|") for c in cells) + " |")
             if r == t["header_rows"] - 1:
                 out.append("|" + " --- |" * len(cells))
@@ -3457,12 +3572,15 @@ class ConfluenceClient:
             body = render_tables(tables, only=chosen, max_rows=200)
         else:
             body = render_tables(tables)
-        return (head + note + "\n\n" + body + "\n\n'^' marks a cell merged "
+        return (head + note + "\n\n" + body + "\n\n'#' is the row number "
+                "confluence_update_table takes as \"row\". '^' marks a cell merged "
                 "from the row above; '[status]' a status lozenge and '[date]' a date "
                 "lozenge, which confluence_update_table changes in place (the label "
-                "and colour, or the date); '[macro]' a cell holding a macro, emoticon, "
-                "link or other rich content, which it will not overwrite unless "
-                "allowed.")
+                "and colour, or the date); '[list]' a cell holding a bullet or "
+                "numbered list; '[macro]' a cell holding a macro, emoticon, mention, "
+                "link or other rich content, which it will not overwrite - change its "
+                "words with {\"find\": ..., \"replace\": ...} or add to it with "
+                "{\"append\": ...} instead.")
 
     @staticmethod
     def _cell_markup(value):
@@ -3472,6 +3590,16 @@ class ConfluenceClient:
                 "A cell value must be text or a number ({\"text\": ..., \"colour\": "
                 "...} only for a cell holding a status lozenge).")
         return _inline_markdown(_value_text(value))
+
+    def _new_cell_content(self, inner, value, task_start=1):
+        """
+        A new row's cell: several lines or '- ' bullets become paragraphs or a
+        list; one line keeps the copied cell's wrappers (bold, colour).
+        """
+        text = _value_text(value) if not isinstance(value, (dict, list)) else None
+        if text and _is_block_value(text):
+            return _cell_block_markup(text, task_start)
+        return _replace_cell_text(inner, self._cell_markup(value))
 
     @staticmethod
     def _special_cell(inner, special, value, label):
@@ -3523,9 +3651,140 @@ class ConfluenceClient:
                 "allow_macro_removal=true once the user agrees to lose it.".format(
                     n, key, cell["text"]))
 
+    @staticmethod
+    def _table_rows(chosen, update, n):
+        """
+        The grid rows one update applies to, and a note for the report saying
+        how they were found when it was not an exact match. A row is picked by
+        "row" (its number under the header, as confluence_list_tables shows
+        it) or by "match": exact cell values first (numbers as numbers), then
+        - only if nothing matches exactly - text found WITHIN the cell, so a
+        long description can be matched by a few of its words.
+        """
+        grid, first_data = chosen["grid"], chosen["header_rows"]
+        if update.get("row") is not None:
+            if update.get("match"):
+                raise ConfluenceError("Update {}: give 'row' or 'match', not both.".format(n))
+            try:
+                number = int(str(update["row"]).strip())
+            except ValueError:
+                raise ConfluenceError("Update {}: 'row' must be a number.".format(n))
+            count = len(grid) - first_data
+            if not 1 <= number <= count:
+                raise ConfluenceError(
+                    "Update {}: table {} has {} row(s) under its header; there is no "
+                    "row {}. Nothing was changed.".format(n, chosen["number"], count, number))
+            return [first_data + number - 1], ""
+        match = [(_column_index(chosen, k), k, v) for k, v in update["match"].items()]
+        data_rows = range(first_data, len(grid))
+        hits = [r for r in data_rows
+                if all(grid[r][ci] is not None and _cell_equal(grid[r][ci]["text"], v)
+                       for ci, _k, v in match)]
+        how = ""
+        if not hits:
+            def within(cell, wanted):
+                text = _value_text(wanted)
+                return bool(text) and bool(_text_pattern(text, ignore_case=True)
+                                           .search(cell["text"]))
+            hits = [r for r in data_rows
+                    if all(grid[r][ci] is not None and (_cell_equal(grid[r][ci]["text"], v)
+                                                        or within(grid[r][ci], v))
+                           for ci, _k, v in match)]
+            if hits:
+                how = " (row matched on part of its text)"
+        if not hits:
+            ci, key, _v = match[0]
+            values = [grid[r][ci]["text"] for r in data_rows if grid[r][ci] is not None]
+            raise ConfluenceError(
+                "Update {}: no row of table {} matches {}. Nothing was changed. The "
+                "{!r} column holds: {}{}. Match on any part of one of those, or use "
+                "\"row\" with the number confluence_list_tables shows.".format(
+                    n, chosen["number"], json.dumps(update["match"], ensure_ascii=False),
+                    key, "; ".join(repr(v) for v in values[:15]),
+                    "; ..." if len(values) > 15 else ""))
+        if len(hits) > 1 and not update.get("all_matches"):
+            raise ConfluenceError(
+                "Update {}: {} rows match {}{}: rows {}. Nothing was changed - narrow "
+                "'match', use \"row\": n, or set \"all_matches\": true in that update."
+                .format(n, len(hits), json.dumps(update["match"], ensure_ascii=False),
+                        " on part of their text" if how else "",
+                        ", ".join(str(r - first_data + 1) for r in hits)))
+        return hits, how
+
+    @staticmethod
+    def _edit_kind(value, label):
+        """'find' for {find, replace}, 'append' for {append}, else 'set'."""
+        if not isinstance(value, dict):
+            return "set"
+        keys = set(value)
+        if keys & {"find", "replace"}:
+            if not {"find", "replace"} <= keys or keys - {"find", "replace", "all_matches"}:
+                raise ConfluenceError(
+                    "{}: an in-cell edit is {{\"find\": the words there now, \"replace\": "
+                    "the new words}} (plus optional \"all_matches\": true).".format(label))
+            return "find"
+        if "append" in keys:
+            if keys != {"append"}:
+                raise ConfluenceError("{}: {{\"append\": text}} takes nothing else.".format(label))
+            return "append"
+        return "set"
+
+    def _edit_in_cell(self, existing, runs, dates, cell, value, label):
+        """
+        Change some words inside ONE cell, the way confluence_replace_text
+        does on a page: only the characters matched change, so bold, links,
+        mentions, lists and lozenges in the cell stay. Returns (new_inner,
+        shown).
+        """
+        find, new = _value_text(value["find"]), _value_text(value["replace"])
+        if not find:
+            raise ConfluenceError("{}: 'find' is empty.".format(label))
+        if "\n" in new or "\r" in new:
+            raise ConfluenceError(
+                "{}: 'replace' must be one line. To add lines to the cell, use "
+                "{{\"append\": ...}}; to rewrite it, give the new value as text."
+                .format(label))
+        start, end = cell["start"], cell["end"]
+        # This cell's own text - not that of a table nested inside it, whose
+        # cells are addressed through that table.
+        nested = [(m.start(), m.end()) for m in re.finditer(
+            r"<table\b.*?</table>", existing[start:end], re.S | re.I)]
+
+        def own(pos):
+            return start <= pos < end and not any(a <= pos - start < b for a, b in nested)
+        cell_runs = [run for run in runs if own(run["start"]) and run["end"] <= end]
+        cell_dates = [d for d in dates if own(d["start"])]
+        hits = _find_text(cell_runs, cell_dates, find)
+        if not hits:
+            hits = _find_text(cell_runs, cell_dates, find, ignore_case=True)
+        if not hits:
+            pieces = _split_diagnosis(existing, cell_runs, find)
+            if pieces:
+                raise ConfluenceError(
+                    "{}: {!r} is split across differently formatted pieces of the cell: "
+                    "{}. Nothing was changed. Find the piece that changes on its own "
+                    "(e.g. {!r}).".format(label, find, " + ".join(repr(p) for p in pieces),
+                                          pieces[-1].strip()))
+            raise ConfluenceError(
+                "{}: {!r} is not in that cell, which reads {!r}. Nothing was changed."
+                .format(label, find, cell["text"]))
+        if len(hits) > 1 and not value.get("all_matches"):
+            raise ConfluenceError(
+                "{}: {!r} appears {} times in that cell ({!r}). Nothing was changed - use "
+                "longer text, or add \"all_matches\": true.".format(
+                    label, find, len(hits), cell["text"]))
+        splices = sorted((self._text_edit(existing, hit, new, label)[:3] for hit in hits),
+                         reverse=True)
+        inner = existing[start:end]
+        for a, b, markup in splices:
+            inner = inner[:a - start] + markup + inner[b - start:]
+        return inner, "{} (changed {!r} to {!r})".format(
+            _visible_text(inner), find, new)
+
     def update_table(self, page_id=None, title=None, space=None, table=None,
                      updates=None, add_rows=None, allow_macro_removal=False,
-                     expected_version=None, version_message=None, minor_edit=False):
+                     expected_version=None, version_message=None, minor_edit=False,
+                     allow_formatting_loss=False):
         """
         Change cells of one stored table in place, and/or add rows to it,
         leaving every other byte of the page - including the macros the table
@@ -3560,55 +3819,87 @@ class ConfluenceClient:
         # name in the fifth update cannot leave the first four half-applied.
         edits = {}            # cell start offset -> (start, end, markup)
         report = []
+        runs, dates = storage_text(existing)
+        task_start = next_task_id(existing)
+        allow_loss = allow_formatting_loss or allow_macro_removal
         for n, update in enumerate(updates, 1):
-            if not isinstance(update, dict) or not isinstance(update.get("match"), dict) \
-                    or not isinstance(update.get("set"), dict) or not update["set"]:
+            if not isinstance(update, dict) or not isinstance(update.get("set"), dict) \
+                    or not update["set"] or not (isinstance(update.get("match"), dict)
+                                                 or update.get("row") is not None):
                 raise ConfluenceError(
                     "Update {} must be {{\"match\": {{column: value}}, \"set\": "
-                    "{{column: new value}}}}.".format(n))
-            match = [(_column_index(chosen, k), k, v) for k, v in update["match"].items()]
-            hits = [r for r in range(first_data, len(grid))
-                    if all(grid[r][ci] is not None and _cell_equal(grid[r][ci]["text"], v)
-                           for ci, _k, v in match)]
-            if not hits:
-                raise ConfluenceError(
-                    "Update {}: no row of table {} matches {}. Nothing was changed."
-                    .format(n, chosen["number"], json.dumps(update["match"], ensure_ascii=False)))
-            if len(hits) > 1 and not update.get("all_matches"):
-                raise ConfluenceError(
-                    "Update {}: {} rows match {}. Nothing was changed - narrow "
-                    "'match', or set \"all_matches\": true in that update."
-                    .format(n, len(hits), json.dumps(update["match"], ensure_ascii=False)))
+                    "{{column: new value}}}} - or {{\"row\": n, \"set\": ...}} with "
+                    "the row number from confluence_list_tables.".format(n))
+            hits, how = self._table_rows(chosen, update, n)
             for r in hits:
                 for key, value in update["set"].items():
                     ci = _column_index(chosen, key)
                     cell = grid[r][ci]
                     if cell is None:
                         raise ConfluenceError("Update {}: row {} has no cell in column {!r}."
-                                              .format(n, r + 1, key))
+                                              .format(n, r - first_data + 1, key))
                     if cell["row"] != r:
                         raise ConfluenceError(
                             "Update {}: the {!r} cell of that row is merged with the "
                             "row above, so changing it would change both. Match the "
                             "first row of the merged cell instead.".format(n, key))
+                    if cell["start"] in edits:
+                        raise ConfluenceError(
+                            "Update {}: the {!r} cell of that row is already changed by "
+                            "an earlier update in this call. Nothing was changed - put "
+                            "both changes in one update.".format(n, key))
                     inner = existing[cell["start"]:cell["end"]]
-                    # A status or date lozenge is changed INSIDE the lozenge,
-                    # whatever allow_macro_removal says, so a flag meant for
-                    # another cell in the same call cannot flatten it.
-                    special = (self._special_cell(inner, cell["special"], value,
-                                                  "Update {}".format(n))
-                               if cell["special"] else None)
-                    if special is not None:
-                        new_inner, shown = special
-                    elif cell["rich"] and not allow_macro_removal:
-                        raise ConfluenceError(self._rich_cell_refusal(n, key, cell, value))
+                    label = "Update {} ({})".format(n, key)
+                    edit_kind = self._edit_kind(value, label)
+                    if edit_kind == "find":
+                        new_inner, shown = self._edit_in_cell(
+                            existing, runs, dates, cell, value, label)
+                    elif edit_kind == "append":
+                        # Everything already in the cell - macros, mentions,
+                        # lozenges - stays byte-for-byte; the text goes after.
+                        new_inner = _append_to_cell(inner, _value_text(value["append"]),
+                                                    task_start)
+                        shown = "{} (added to the end)".format(_visible_text(new_inner))
                     else:
-                        markup = self._cell_markup(value)
-                        new_inner, shown = _replace_cell_text(inner, markup), _plain(markup)
+                        # A status or date lozenge is changed INSIDE the
+                        # lozenge, whatever allow_macro_removal says, so a flag
+                        # meant for another cell cannot flatten it.
+                        special = (self._special_cell(inner, cell["special"], value, label)
+                                   if cell["special"] else None)
+                        if special is not None:
+                            new_inner, shown = special
+                        elif cell["rich"] and not allow_macro_removal:
+                            raise ConfluenceError(self._rich_cell_refusal(n, key, cell, value))
+                        else:
+                            text = _value_text(value) if not isinstance(value, dict) else ""
+                            if isinstance(value, dict):
+                                raise ConfluenceError(
+                                    "{}: an object value is {{\"find\": ..., \"replace\": "
+                                    "...}}, {{\"append\": ...}}, or - for a status lozenge "
+                                    "- {{\"text\": ..., \"colour\": ...}}.".format(label))
+                            if _is_block_value(text):
+                                new_inner = _cell_block_markup(text, task_start)
+                            else:
+                                new_inner = _replace_cell_text(inner, self._cell_markup(value))
+                            shown = _plain(_visible_text(new_inner))
+                            lost = _cell_format_lost(inner, new_inner)
+                            if lost and not allow_loss:
+                                raise ConfluenceError(
+                                    "{}: replacing the whole cell ({!r}) would lose {}. "
+                                    "Nothing was changed. To change only some of its words "
+                                    "and keep the formatting, set the cell to {{\"find\": "
+                                    "\"old words\", \"replace\": \"new words\"}}; to add to "
+                                    "it, {{\"append\": \"...\"}}; to keep a list, write the "
+                                    "new value as '- ' bullets. Pass "
+                                    "allow_formatting_loss=true only once the user agrees."
+                                    .format(label, cell["text"], " and ".join(lost)))
                     edits[cell["start"]] = (cell["start"], cell["end"], new_inner)
+                    # A '- [ ]' task written into a cell takes the next free
+                    # task ID, so two cells' new tasks cannot share one.
+                    task_start = max(task_start, next_task_id(new_inner))
                     row_label = grid[r][label_col]["text"] if grid[r][label_col] else "row {}".format(r + 1)
-                    report.append("{} / {}: {!r} -> {!r}".format(
-                        row_label, chosen["columns"][ci]["name"], cell["text"], shown))
+                    report.append("{} / {}: {!r} -> {!r}{}".format(
+                        row_label, chosen["columns"][ci]["name"], cell["text"], shown, how))
 
         # New rows copy the last row's cells (and so its formatting); a last
         # row with merged cells is no pattern to copy, so a plain row is built.
@@ -3633,7 +3924,7 @@ class ConfluenceClient:
                     raise ConfluenceError("New row {} must be an object or a list.".format(n))
                 if plain:
                     cells = "".join("<td>{}</td>".format(
-                        _replace_cell_text("", self._cell_markup(values.get(i))))
+                        self._new_cell_content("", values.get(i), task_start))
                         for i in range(chosen["width"]))
                     new_rows.append("<tr>{}</tr>".format(cells))
                 else:
@@ -3652,12 +3943,13 @@ class ConfluenceClient:
                         if copied is not None:
                             pieces.append(copied[0])
                         else:
-                            pieces.append(_replace_cell_text(
-                                inner if not cell["rich"] else "",
-                                self._cell_markup(values.get(i))))
+                            pieces.append(self._new_cell_content(
+                                inner if not cell["rich"] and not cell.get("list") else "",
+                                values.get(i), task_start))
                         cursor = cell["end"]
                     pieces.append(existing[cursor:last["end"]])
                     new_rows.append("".join(pieces))
+                task_start = max(task_start, next_task_id(new_rows[-1]))
                 report.append("new row: " + " | ".join(
                     "{}={}".format(chosen["columns"][i]["name"] or i + 1,
                                    " ".join(_value_text(x) for x in v.values())
@@ -3793,7 +4085,9 @@ class ConfluenceClient:
                     "Replacement {}: {!r} appears {} times{}: {}{}. Nothing was changed. "
                     "Use longer text that appears once, narrow it with 'section', or "
                     "set \"all_matches\": true in this replacement to change every "
-                    "one.".format(n, find, len(hits), scope, listed,
+                    "one. If the one to change is in a table cell, use "
+                    "confluence_update_table with the cell set to {{\"find\": ..., "
+                    "\"replace\": ...}} - the row and column pick it out.".format(n, find, len(hits), scope, listed,
                                   "; ..." if len(hits) > 10 else ""))
 
             if colour:
@@ -4688,9 +4982,17 @@ def write_tool_definitions():
             "items": {"type": "object"},
             "description": (
                 "Cell changes: each {\"match\": {column: value}, \"set\": "
-                "{column: new value}, \"all_matches\": optional true}. Columns "
-                "by header name (or one part of a two-row header, e.g. 'Q3') "
-                "or 1-based number; numbers match as numbers ('1,200' = 1200)."
+                "{column: new value}, \"all_matches\": optional true}, or "
+                "{\"row\": n, \"set\": ...} with the row number "
+                "confluence_list_tables shows. Columns by header name (or one "
+                "part of a two-row header, e.g. 'Q3') or 1-based number; "
+                "numbers match as numbers ('1,200' = 1200), and a value that "
+                "matches no cell exactly matches words WITHIN one. A 'set' "
+                "value is the cell's new content (several lines or '- ' "
+                "bullets become paragraphs or a list), or {\"find\": \"old "
+                "words\", \"replace\": \"new words\"} to change only those "
+                "words in that cell and keep its formatting, or {\"append\": "
+                "\"text\"} to add a line (or a bullet, in a list) at its end."
             ),
         },
         "add_rows": {
@@ -4703,6 +5005,15 @@ def write_tool_definitions():
         "allow_macro_removal": {
             "type": "boolean",
             "description": "Only with the user's agreement: allow overwriting a cell that holds a macro (default false).",
+        },
+        "allow_formatting_loss": {
+            "type": "boolean",
+            "description": (
+                "Only with the user's agreement: replace a whole cell even "
+                "though that drops its bold, links, colour or list (default "
+                "false: refused, naming what would go - use find/replace or "
+                "append instead)."
+            ),
         },
         "expected_version": {
             "type": "integer",
@@ -4747,8 +5058,9 @@ def write_tool_definitions():
                 "Works in paragraphs, headings, panels, layout columns, table "
                 "cells, tasks, panel titles and status lozenges; a date lozenge "
                 "matches when 'find' is its date. Everything is checked before "
-                "anything is saved. For a table, confluence_update_table "
-                "addresses cells by row and column instead."
+                "anything is saved. For a table cell - above all when the same "
+                "text is in other rows - confluence_update_table addresses the "
+                "cell by row and column and takes the same find/replace."
             ),
             "inputSchema": {
                 "type": "object",
@@ -4807,16 +5119,24 @@ def write_tool_definitions():
                 "sits in (table filter, column, section, expand) - are kept. "
                 "Pick the table by 'table' (number or the heading above it; "
                 "omit if the page has one). 'updates' finds rows by column "
-                "value and sets others: [{\"match\": {\"Item\": \"Travel\"}, "
-                "\"set\": {\"Q3\": 120}}]. 'add_rows' appends rows: "
+                "value (or by \"row\": n) and sets others: [{\"match\": "
+                "{\"Item\": \"Travel\"}, \"set\": {\"Q3\": 120}}]. To change "
+                "SOME words in a cell - and keep its bold, links, mentions "
+                "and lozenges - set it to {\"find\": \"pending\", \"replace\": "
+                "\"booked\"}; to add to it, {\"append\": \"Hotel booked\"} "
+                "(a new line, or a new bullet when the cell is a list). This "
+                "is the way to edit text that also appears in other rows. "
+                "A value with several lines or '- ' bullets becomes "
+                "paragraphs or a list. 'add_rows' appends rows: "
                 "[{\"Item\": \"Hotels\", \"Q3\": 40}]. A cell holding a status "
                 "lozenge takes a new label, or {\"text\": \"At risk\", "
                 "\"colour\": \"Yellow\"}; a cell holding a date lozenge takes "
                 "a date (YYYY-MM-DD) - either way the lozenge stays. Every "
                 "change is checked before any is made; an ambiguous match, an "
-                "unknown column or a cell holding other rich content stops "
+                "unknown column, a cell holding other rich content, or a "
+                "whole-cell value that would drop the cell's formatting stops "
                 "the whole call. Run confluence_list_tables first to see the "
-                "column names."
+                "column names and row numbers."
             ),
             "inputSchema": {
                 "type": "object",
@@ -5185,6 +5505,7 @@ def call_tool(servers, name, arguments):
             expected_version=arguments.get("expected_version"),
             version_message=arguments.get("version_message"),
             minor_edit=bool(arguments.get("minor_edit", False)),
+            allow_formatting_loss=bool(arguments.get("allow_formatting_loss", False)),
         )
 
     if name == "confluence_update_section":
