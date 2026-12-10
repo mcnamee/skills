@@ -58,6 +58,19 @@ A typical round trip with Confluence:
 A **light** theme (the same layout, inverted) is there for a page where a dark
 block would look out of place. Ask for it by name.
 
+## Locations and ordering
+
+- **Location chips.** If the data has a location column (`Location`, `Site`,
+  `Office`), each person gets a small coloured chip naming it, and everyone in
+  the same location shares a colour. Colours are handed out alphabetically, so
+  the same set of locations looks the same on every chart; a specific colour
+  can be pinned per location in the JSON (`"locations"`).
+- **First-name order.** `"sort_members": "first_name"` lists each team's
+  members by first name, with vacancies last. Leads keep their order.
+
+Both are optional, so a custom skill for your own spreadsheet can set them in
+the JSON it writes. The field reference is at the top of `orgchart.py`.
+
 ## What it will not do
 
 - **Invent anyone.** A person the data cannot place is reported to you, not

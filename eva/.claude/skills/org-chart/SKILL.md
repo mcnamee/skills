@@ -55,6 +55,10 @@ Columns to find (the names vary, so match on meaning):
 - **Manager:** `Reports to`, `Manager`, `Supervisor`, `Line manager`.
 - **Status:** `Vacant`, `Status`, `Filled`, or a name cell reading "Vacant" /
   "TBC". An unfilled position is `"vacant": true`, never a made-up name.
+- **Location** (optional): `Location`, `Site`, `Office`, `Base`, `City`.
+  When there is one, give every person their `"location"`, transcribed as
+  the sheet has it; the chart draws it as a coloured chip, one colour per
+  location. A blank cell stays blank (no chip), never a guess.
 
 Then decide:
 
@@ -69,7 +73,8 @@ Then decide:
   not say, leave `reports_to` out on every team: that is the reference
   design's shared layout. It must be all or none; the script refuses a mix.
 - **Order:** teams and members in the sheet's order unless the user says
-  otherwise.
+  otherwise. For members in first-name order, set `"sort_members":
+  "first_name"` and let the script sort (leads always keep their order).
 
 **Confirm before drawing** when anything above was a judgement call: which
 column you took as which, who the top is, the layout, and anyone you could
@@ -107,7 +112,8 @@ what the user would call it (`Engineering Org Chart`). The format:
         {"name": "Ana Ribeiro", "role": "Tech Lead"}
       ],
       "members": [
-        {"name": "Victor Hale", "role": "Turbomachinery Engineer"},
+        {"name": "Victor Hale", "role": "Turbomachinery Engineer",
+         "location": "Canberra"},
         {"role": "Test Technician", "vacant": true}
       ]
     }
@@ -127,12 +133,19 @@ what the user would call it (`Engineering Org Chart`). The format:
 - `count` is the number on each team's header: `filled` (people, the default),
   `all` (vacancies included) or `none`.
 - `reports_to` on a team names a `leadership` person exactly (see step 2).
+- `location` on any person draws a location chip. Same location, same
+  colour; colours go to locations alphabetically, so the same set of
+  locations looks the same on every chart. To fix one, add
+  `"locations": {"Canberra": "#3d6fb6"}` (only when the user asks for a
+  particular colour).
+- `sort_members`: `source` (default) or `first_name`.
 
 ## 4. Draw it
 
 Run the script on the JSON. It writes `<Chart name>.svg` beside it and prints
 a summary to stderr: the size, how many people and teams, vacancies, the
-layout, and whether cards were widened for long text.
+layout, how many locations, whether members were sorted, and whether cards
+were widened for long text.
 
 - **An SVG of that name already exists:** the script refuses. Re-run with
   `--overwrite` only when the user asked to redraw that chart (updating one is
@@ -168,6 +181,8 @@ than taking it:
 - **No text wrapping.** SVG cannot wrap, so a long title widens every card.
   If the summary says cards were widened a lot, suggest shortening the title
   on the chart (with the user's agreement: it is their data).
+- **Location colours:** ten per theme. Past ten locations they repeat (the
+  chip still names its location) and the summary says so.
 - **Fonts:** Segoe UI and Consolas, which every Windows machine has; nothing
   is embedded. A viewer on another platform sees Helvetica/Arial and Courier.
 - **Showing it on Confluence** depends on the Confluence version rendering

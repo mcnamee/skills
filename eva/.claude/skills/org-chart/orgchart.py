@@ -34,6 +34,12 @@ INPUT (JSON, UTF-8)
                                                   "filled" (leads + members,
                                                   vacancies excluded), "all"
                                                   (vacancies included), "none"
+      "sort_members": "source",                   optional: "source" (the
+                                                  order given, default) or
+                                                  "first_name" - see SORTING
+      "locations": {"Canberra": "#3d6fb6"},       optional: pin a chip colour
+                                                  to a location - see
+                                                  LOCATIONS
       "top": {"name": "Mara Keller", "role": "Director"},       required
       "leadership": [                             optional row under the top
         {"name": "Tomas Lindqvist", "role": "Technical Director"},
@@ -48,7 +54,8 @@ INPUT (JSON, UTF-8)
             {"name": "Ana Ribeiro", "role": "Tech Lead"}
           ],
           "members": [
-            {"name": "Victor Hale", "role": "Turbomachinery Engineer"},
+            {"name": "Victor Hale", "role": "Turbomachinery Engineer",
+             "location": "Canberra"},
             {"role": "Test Technician", "vacant": true}
           ]
         }
@@ -56,8 +63,31 @@ INPUT (JSON, UTF-8)
     }
 
 A person is {"name", "role"}, plus "vacant": true for an unfilled position
-(the name may then be left out; it is drawn as VACANT, dimmed). Names, team
-names and the labels are drawn in capitals; member roles as written.
+(the name may then be left out; it is drawn as VACANT, dimmed), plus an
+optional "location". Names, team names, locations and the labels are drawn
+in capitals; member roles as written.
+
+LOCATIONS
+---------
+A person with a "location" gets a small coloured chip naming it: on the name
+line, right-aligned, in a team card; centred under the name in the top and
+leadership boxes (which grow to make room). Every person in the same location
+gets the same colour; locations match case-insensitively ("Canberra" and
+"CANBERRA" are one). Colours come from a palette of ten per theme, handed out
+in alphabetical order of location, so the same set of locations is coloured
+the same on every chart. To fix a colour regardless, pin it:
+    "locations": {"Canberra": "#3d6fb6", "Remote": "#777777"}
+A pinned colour is the chip's fill, with black or white text chosen for
+contrast; unpinned locations still take the palette. People with no location
+get no chip. With more than ten unpinned locations the colours repeat, and
+the summary says so.
+
+SORTING
+-------
+"sort_members": "first_name" orders each team's MEMBERS by first name (the
+first word of "name", case-insensitive; ties by the whole name), with unnamed
+vacancies after them in the order given. Leads, leadership and teams always
+keep the order given. The default, "source", keeps members as given too.
 
 LAYOUT
 ------
@@ -90,6 +120,22 @@ TESTING
 
 The sample reproduces the reference design: a director, two technical
 directors and five teams.
+
+To test location chips and sorting, save this as test.json and run
+"python orgchart.py test.json": the card should list Aaron, Mei, Zoe then
+the vacancy, with both Canberra chips the same colour.
+    {"title": "Test Org", "as_of": "", "sort_members": "first_name",
+     "top": {"name": "Mara Keller", "role": "Director",
+             "location": "Canberra"},
+     "teams": [{"name": "Team A",
+       "leads": [{"name": "Erik Johansson", "role": "Team Lead",
+                  "location": "Sydney"}],
+       "members": [{"name": "Zoe Hart", "role": "Analyst",
+                    "location": "canberra"},
+                   {"role": "Graduate", "vacant": true},
+                   {"name": "Mei Lin", "role": "Engineer",
+                    "location": "Perth"},
+                   {"name": "Aaron Bell", "role": "Engineer"}]}]}
 """
 
 import argparse
@@ -179,6 +225,53 @@ CARD_BOTTOM_PAD = 55   # last tick -> card bottom
 
 STROKE = 1.5
 
+# Location chips: a small rounded tag holding the person's location, coloured
+# so every person in the same location gets the same colour. In a team card
+# the chip sits right-aligned on the person's name line (a tidy column that
+# does not depend on the estimated name width); in the top and leadership
+# boxes it sits centred under the name, and those boxes grow to make room.
+CHIP = dict(size=10, weight=600, spacing=1.2, font="mono")
+CHIP_H = 18
+CHIP_PAD_X = 7         # text inset inside a chip
+CHIP_RX = 3            # corner radius
+CHIP_GAP = 14          # minimum space between a name and its chip
+CHIP_BOX_DY = 14       # box name baseline -> top of its chip
+CHIP_BOX_EXTRA = 26    # extra height a top/leadership box gets for a chip
+
+# Chip colours as (fill, border, text), one list per theme. Locations take
+# them in alphabetical order of location name, so the same set of locations
+# gets the same colours on every chart; "locations" in the JSON pins a colour
+# to a location explicitly. Past the end of the list the colours repeat (the
+# chip still names its location) and the summary says so.
+CHIP_PALETTES = {
+    "dark": [
+        ("#13294b", "#3d6fb6", "#a9c8f5"),   # blue
+        ("#0f3532", "#2f8f86", "#9be0d8"),   # teal
+        ("#3d2a08", "#b07d1e", "#f2cf86"),   # amber
+        ("#3a1835", "#a04c95", "#eab0e0"),   # magenta
+        ("#173414", "#4f9a46", "#b3e3a9"),   # green
+        ("#41190f", "#c0583a", "#f6b6a1"),   # rust
+        ("#26204a", "#6f62c4", "#c8c0f5"),   # violet
+        ("#332f0c", "#9c9230", "#e6dd96"),   # olive
+        ("#0c3040", "#3290b4", "#a4daf0"),   # cyan
+        ("#3d1520", "#b44a62", "#f2abbb"),   # rose
+    ],
+    "light": [
+        ("#e3edfb", "#5b8ad0", "#1d4685"),
+        ("#def4f1", "#3e9c92", "#14564f"),
+        ("#fbf0d9", "#c18f2c", "#6b4a07"),
+        ("#f8e4f4", "#b35fa8", "#6b2361"),
+        ("#e3f3df", "#58a24f", "#25561f"),
+        ("#fbe6df", "#cc6a4c", "#7a2e17"),
+        ("#ebe8fa", "#7c70cf", "#3a2f84"),
+        ("#f4f2d8", "#a59b3a", "#575017"),
+        ("#ddf1f8", "#3c9abd", "#14526a"),
+        ("#fae3e8", "#c05a72", "#74213a"),
+    ],
+}
+
+SORT_MODES = ("source", "first_name")
+
 # Australian month abbreviations, as the reference design writes the date.
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "June", "July", "Aug", "Sept",
           "Oct", "Nov", "Dec"]
@@ -244,7 +337,7 @@ def _str(value):
 
 
 def _person(raw, where, need_name=True):
-    """Validate one person dict -> {'name', 'role', 'vacant'}."""
+    """Validate one person dict -> {'name', 'role', 'vacant', 'location'}."""
     if not isinstance(raw, dict):
         raise ChartError("{} must be an object like {{\"name\": ..., "
                          "\"role\": ...}}, got {!r}.".format(where, raw))
@@ -256,7 +349,69 @@ def _person(raw, where, need_name=True):
     if need_name and not name and not vacant:
         raise ChartError("{} has no name. Give it one, or mark the position "
                          "\"vacant\": true.".format(where))
-    return {"name": name, "role": _str(raw.get("role")), "vacant": vacant}
+    return {"name": name, "role": _str(raw.get("role")), "vacant": vacant,
+            "location": _str(raw.get("location"))}
+
+
+def _first_name_key(person):
+    """
+    Sort key for "sort_members": "first_name". Named people come first, by
+    first word of the name then the whole name (case-insensitive), so two
+    Sarahs fall in surname order. Unnamed vacancies follow, in the order
+    given (sorted() is stable).
+    """
+    name = person["name"].casefold()
+    if not name:
+        return (1, "", "")
+    return (0, name.split()[0], name)
+
+
+def _hex_colour(value, where):
+    """Accept '#rgb' or '#rrggbb'; raise ChartError otherwise."""
+    text = _str(value)
+    digits = text[1:] if text.startswith("#") else ""
+    if len(digits) in (3, 6) and all(ch in "0123456789abcdefABCDEF"
+                                     for ch in digits):
+        return text.lower()
+    raise ChartError("{} must be a colour like \"#3d6fb6\" (got {!r})."
+                     .format(where, value))
+
+
+def assign_location_colours(people, theme, pinned):
+    """
+    Map each location (case-insensitive) to a (fill, border, text) triple.
+    Pinned colours come from the JSON's "locations"; the rest take the
+    theme's palette in alphabetical order of location. Returns
+    (colours dict keyed by casefolded location, True when there are more
+    unpinned locations than palette colours, so some colours repeat).
+    """
+    palette = CHIP_PALETTES[theme]
+    found = sorted({p["location"].casefold() for p in people if p["location"]})
+    colours, k = {}, 0
+    for key in found:
+        if key in pinned:
+            colours[key] = pinned[key]
+            continue
+        colours[key] = palette[k % len(palette)]
+        k += 1
+    return colours, k > len(palette)
+
+
+def pinned_chip(colour):
+    """
+    A chip triple from one pinned colour: the colour as fill and border,
+    and black or white text, whichever contrasts more (by relative luminance).
+    """
+    digits = colour[1:]
+    if len(digits) == 3:
+        digits = "".join(ch * 2 for ch in digits)
+    rgb = [int(digits[i:i + 2], 16) / 255.0 for i in (0, 2, 4)]
+    lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+           for c in rgb]
+    lum = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+    # Contrast with black is (lum + 0.05) / 0.05, with white 1.05 / (lum + 0.05).
+    text = "#111111" if (lum + 0.05) / 0.05 > 1.05 / (lum + 0.05) else "#ffffff"
+    return (colour, colour, text)
 
 
 def format_as_of(value):
@@ -298,6 +453,22 @@ def load_chart(data):
                          "reports to, e.g. {\"name\": \"Mara Keller\", "
                          "\"role\": \"Director\"}.")
     top = _person(data.get("top"), "\"top\"")
+    sort_members = _str(data.get("sort_members")).lower() or "source"
+    if sort_members not in SORT_MODES:
+        raise ChartError("\"sort_members\" must be one of {} (got {!r})."
+                         .format(", ".join(SORT_MODES),
+                                 data.get("sort_members")))
+    pinned_raw = data.get("locations") or {}
+    if not isinstance(pinned_raw, dict):
+        raise ChartError("\"locations\" must be an object mapping a location "
+                         "to a colour, e.g. {\"Canberra\": \"#3d6fb6\"}.")
+    pinned = {}
+    for loc, colour in pinned_raw.items():
+        key = _str(loc).casefold()
+        if not key:
+            raise ChartError("\"locations\" has a blank location name.")
+        pinned[key] = pinned_chip(_hex_colour(
+            colour, "\"locations\" colour for {!r}".format(loc)))
 
     leadership = data.get("leadership") or []
     if not isinstance(leadership, list):
@@ -335,6 +506,8 @@ def load_chart(data):
             "members": [_person(p, "{} members[{}]".format(where, j))
                         for j, p in enumerate(members)],
         })
+        if sort_members == "first_name":
+            teams[-1]["members"].sort(key=_first_name_key)
 
     # Which layout: see LAYOUT in the docstring.
     with_parent = [t for t in teams if t["reports_to"]]
@@ -366,6 +539,10 @@ def load_chart(data):
         # keeps the order the teams were given in.
         teams = sorted(teams, key=lambda t: t["group"])
 
+    everyone = [top] + leadership + [p for t in teams
+                                     for p in t["leads"] + t["members"]]
+    colours, repeats = assign_location_colours(everyone, theme, pinned)
+
     return {
         "title": title,
         "subtitle": _str(data.get("subtitle")) or "Organisation chart",
@@ -376,6 +553,9 @@ def load_chart(data):
         "leadership": leadership,
         "teams": teams,
         "grouped": grouped,
+        "sort_members": sort_members,
+        "loc_colours": colours,
+        "loc_repeats": repeats,
     }
 
 
@@ -397,12 +577,30 @@ class Svg:
         self.c = colours
         self.parts = []
 
-    def rect(self, x, y, w, h, fill, stroke=None):
-        extra = (' stroke="{}" stroke-width="{}"'.format(stroke, STROKE)
+    def rect(self, x, y, w, h, fill, stroke=None, rx=0, stroke_w=STROKE):
+        extra = (' stroke="{}" stroke-width="{}"'.format(stroke, stroke_w)
                  if stroke else "")
+        if rx:
+            extra += ' rx="{}"'.format(_num(rx))
         self.parts.append('<rect x="{}" y="{}" width="{}" height="{}" '
                           'fill="{}"{}/>'.format(_num(x), _num(y), _num(w),
                                                  _num(h), fill, extra))
+
+    def chip(self, x, y, text, colours, anchor="start"):
+        """
+        A location chip with its top edge at y. x is its left edge
+        (anchor "start"), right edge ("end") or centre ("middle").
+        """
+        w = chip_width(text)
+        if anchor == "end":
+            x -= w
+        elif anchor == "middle":
+            x -= w / 2.0
+        fill, border, ink = colours
+        self.rect(x, y, w, CHIP_H, fill, border, rx=CHIP_RX, stroke_w=1)
+        # Baseline: the caps of a 10px mono face sit centred in an 18px chip
+        # at about 12.5px down.
+        self.text(x + w / 2.0, y + 12.5, text, CHIP, ink, anchor="middle")
 
     def line(self, x1, y1, x2, y2, colour, dashed=False):
         dash = ' stroke-dasharray="3 3"' if dashed else ""
@@ -446,6 +644,25 @@ def _display_name(person):
     return "VACANT" if person["vacant"] and not person["name"] else person["name"].upper()
 
 
+def _chip_text(person):
+    return person["location"].upper()
+
+
+def chip_width(text):
+    return text_width(text, CHIP) + 2 * CHIP_PAD_X
+
+
+def _chip_need(person):
+    """Extra width a name line needs for this person's chip (0 if none)."""
+    if not person["location"]:
+        return 0.0
+    return CHIP_GAP + chip_width(_chip_text(person))
+
+
+def _chip_colours(chart, person):
+    return chart["loc_colours"][person["location"].casefold()]
+
+
 def _leads_height(team):
     """Band bottom -> divider, for this team's leads."""
     n = len(team["leads"])
@@ -462,11 +679,13 @@ def measure(chart):
         need = [PAD_X + text_width(team["name"].upper(), BAND_NAME) + 20
                 + (count_w if chart["count"] != "none" else 0) + PAD_RIGHT]
         for p in team["leads"]:
-            need.append(PAD_X + max(text_width(_display_name(p), ROLE_NAME),
+            need.append(PAD_X + max(text_width(_display_name(p), ROLE_NAME)
+                                    + _chip_need(p),
                                     text_width(p["role"].upper(), ROLE_LABEL))
                         + PAD_RIGHT)
         for p in team["members"]:
-            need.append(MEMBER_DX + max(text_width(_display_name(p), MEMBER_NAME),
+            need.append(MEMBER_DX + max(text_width(_display_name(p), MEMBER_NAME)
+                                        + _chip_need(p),
                                         text_width(p["role"], MEMBER_ROLE))
                         + PAD_RIGHT)
         card_w = max([card_w] + need)
@@ -474,10 +693,16 @@ def measure(chart):
     lead_w = LEAD_W
     for p in chart["leadership"]:
         lead_w = max(lead_w, 48 + text_width(_display_name(p), LEAD_NAME),
-                     48 + text_width(p["role"].upper(), LEAD_LABEL))
+                     48 + text_width(p["role"].upper(), LEAD_LABEL),
+                     48 + (chip_width(_chip_text(p)) if p["location"] else 0))
     top = chart["top"]
     top_w = max(TOP_W, 64 + text_width(_display_name(top), TOP_NAME),
                 64 + text_width(top["role"].upper(), TOP_LABEL))
+    # A box with a chip under the name is taller; every leadership box takes
+    # the same height so the row stays level.
+    top_h = TOP_H + (CHIP_BOX_EXTRA if top["location"] else 0)
+    lead_h = LEAD_H + (CHIP_BOX_EXTRA if any(p["location"] for p in
+                                             chart["leadership"]) else 0)
 
     leads_h = max([_leads_height(t) for t in chart["teams"]] or [0])
     most = max([len(t["members"]) for t in chart["teams"]] or [0])
@@ -487,6 +712,7 @@ def measure(chart):
         body = max(leads_h, 40)
     return {
         "card_w": round(card_w), "lead_w": round(lead_w), "top_w": round(top_w),
+        "top_h": top_h, "lead_h": lead_h,
         "leads_h": leads_h, "card_h": BAND_H + body,
         "widened": card_w > CARD_W,
     }
@@ -551,10 +777,10 @@ def render(chart):
     teams, leaders = chart["teams"], chart["leadership"]
 
     # Vertical positions.
-    top_bottom = TOP_Y + TOP_H
+    top_bottom = TOP_Y + m["top_h"]
     if leaders:
         lead_top = top_bottom + DROP_1 + DROP_2
-        lead_bottom = lead_top + LEAD_H
+        lead_bottom = lead_top + m["lead_h"]
         if chart["grouped"]:
             bus_y = lead_bottom + JOIN_1 + JOIN_2
         else:
@@ -611,20 +837,26 @@ def render(chart):
     # Top box.
     top = chart["top"]
     tx = cx - m["top_w"] / 2.0
-    svg.rect(tx, TOP_Y, m["top_w"], TOP_H, c["top_fill"], c["top_stroke"])
+    svg.rect(tx, TOP_Y, m["top_w"], m["top_h"], c["top_fill"], c["top_stroke"])
     svg.text(cx, TOP_Y + TOP_LABEL_DY, top["role"].upper(), TOP_LABEL,
              c["label"], anchor="middle")
     svg.text(cx, TOP_Y + TOP_NAME_DY, _display_name(top), TOP_NAME,
              c["vacant"] if top["vacant"] else c["text"], anchor="middle")
+    if top["location"]:
+        svg.chip(cx, TOP_Y + TOP_NAME_DY + CHIP_BOX_DY, _chip_text(top),
+                 _chip_colours(chart, top), anchor="middle")
 
     # Leadership boxes.
     for p, lx in zip(leaders, lead_cx):
-        svg.rect(lx - m["lead_w"] / 2.0, lead_top, m["lead_w"], LEAD_H,
+        svg.rect(lx - m["lead_w"] / 2.0, lead_top, m["lead_w"], m["lead_h"],
                  c["lead_fill"], c["lead_stroke"])
         svg.text(lx, lead_top + LEAD_LABEL_DY, p["role"].upper(), LEAD_LABEL,
                  c["label"], anchor="middle")
         svg.text(lx, lead_top + LEAD_NAME_DY, _display_name(p), LEAD_NAME,
                  c["vacant"] if p["vacant"] else c["text"], anchor="middle")
+        if p["location"]:
+            svg.chip(lx, lead_top + LEAD_NAME_DY + CHIP_BOX_DY, _chip_text(p),
+                     _chip_colours(chart, p), anchor="middle")
 
     # Team cards.
     for team, x in zip(teams, card_x):
@@ -644,6 +876,12 @@ def render(chart):
             svg.text(x + PAD_X, label_y, p["role"].upper(), ROLE_LABEL, c["label"])
             svg.text(x + PAD_X, label_y + LEAD_NAME_OFFSET, _display_name(p),
                      ROLE_NAME, c["vacant"] if p["vacant"] else c["text"])
+            if p["location"]:
+                # Chip centred on the name's capitals (17px type: caps
+                # span about 12px above the baseline).
+                svg.chip(x + w - PAD_RIGHT,
+                         label_y + LEAD_NAME_OFFSET - 6 - CHIP_H / 2.0,
+                         _chip_text(p), _chip_colours(chart, p), anchor="end")
         # Every card's divider sits at the same height (the tallest leads
         # block), so members line up across the row.
         divider_y = body_top + m["leads_h"]
@@ -659,6 +897,13 @@ def render(chart):
                          dashed=p["vacant"])
                 svg.text(x + MEMBER_DX, ty + MEMBER_NAME_DY, _display_name(p),
                          MEMBER_NAME, c["vacant"] if p["vacant"] else c["text"])
+                if p["location"]:
+                    # Centred on the name's capitals (15px type, caps about
+                    # 11px high above the baseline).
+                    svg.chip(x + w - PAD_RIGHT,
+                             ty + MEMBER_NAME_DY - 5.5 - CHIP_H / 2.0,
+                             _chip_text(p), _chip_colours(chart, p),
+                             anchor="end")
                 svg.text(x + MEMBER_DX, ty + MEMBER_ROLE_DY, p["role"],
                          MEMBER_ROLE, c["role"])
 
@@ -685,6 +930,7 @@ def render(chart):
                       + [q for t in teams for q in t["leads"] + t["members"]]
                       if p["vacant"]),
         "card_w": m["card_w"], "widened": m["widened"],
+        "locations": len(chart["loc_colours"]),
     }
     return doc, notes
 
@@ -835,6 +1081,18 @@ def main(argv=None):
         ", {} vacant".format(notes["vacant"]) if notes["vacant"] else "",
         ", {} layout".format("grouped" if chart["grouped"] else "shared")
         if chart["leadership"] else ""))
+    if notes["locations"]:
+        err("{} location{} shown as coloured chips{}".format(
+            notes["locations"], "" if notes["locations"] == 1 else "s",
+            "; members sorted by first name" if chart["sort_members"] ==
+            "first_name" else ""))
+    elif chart["sort_members"] == "first_name":
+        err("members sorted by first name")
+    if chart["loc_repeats"]:
+        err("note: more locations than the {} chip colours, so some colours "
+            "repeat (each chip still names its location). Pin colours with "
+            "\"locations\" to choose which.".format(
+                len(CHIP_PALETTES[chart["theme"]])))
     if notes["widened"]:
         err("note: cards widened to {} px to fit the longest name or role "
             "(design width {}).".format(notes["card_w"], CARD_W))
