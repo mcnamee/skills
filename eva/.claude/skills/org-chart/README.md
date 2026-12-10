@@ -58,6 +58,16 @@ A typical round trip with Confluence:
 A **light** theme (the same layout, inverted) is there for a page where a dark
 block would look out of place. Ask for it by name.
 
+## draw.io
+
+Add `--drawio` and the script also writes `<name>.drawio`: the same chart as a
+draw.io diagram, with every box, line, chip and piece of text as its own
+editable shape. To put it on a Confluence page, open the file in Notepad and
+copy it all, edit (or add) a draw.io diagram on the page, choose **Extras >
+Edit Diagram**, replace the contents with what you copied, then **OK** and
+**Save**. Saving in the draw.io editor is what refreshes the picture on the
+page, which is why this step is manual rather than an upload.
+
 ## Locations and ordering
 
 - **Location chips.** If the data has a location column (`Location`, `Site`,
@@ -83,12 +93,14 @@ the JSON it writes. The field reference is at the top of `orgchart.py`.
 
 ```powershell
 & $env:EVA_PYTHON H:\Eva\.claude\skills\org-chart\orgchart.py --sample H:\Eva\documents\images\sample.json
-& $env:EVA_PYTHON H:\Eva\.claude\skills\org-chart\orgchart.py H:\Eva\documents\images\sample.json
+& $env:EVA_PYTHON H:\Eva\.claude\skills\org-chart\orgchart.py H:\Eva\documents\images\sample.json --drawio
 start H:\Eva\documents\images\sample.svg
+notepad H:\Eva\documents\images\sample.drawio
 ```
 
 `--sample` writes the reference design's data as a worked example. Add
-`--overwrite` to replace an existing SVG, or `-o` to name the output. The JSON
+`--drawio` for the draw.io version, `--overwrite` to replace existing output,
+or `-o` to name the output. The JSON
 format and every option are documented at the top of `orgchart.py`.
 
 Fonts are Segoe UI and Consolas (on every Windows machine); nothing is embedded,

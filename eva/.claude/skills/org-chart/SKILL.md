@@ -147,6 +147,10 @@ a summary to stderr: the size, how many people and teams, vacancies, the
 layout, how many locations, whether members were sorted, and whether cards
 were widened for long text.
 
+- **A draw.io version:** add `--drawio` when the user wants the chart in
+  draw.io (to edit it, or because their Confluence pages use draw.io
+  diagrams). It also writes `<Chart name>.drawio`, the same chart with every
+  box, line, chip and piece of text as its own editable shape.
 - **An SVG of that name already exists:** the script refuses. Re-run with
   `--overwrite` only when the user asked to redraw that chart (updating one is
   asking), otherwise pick another name with `-o`.
@@ -173,6 +177,14 @@ than taking it:
 - **A new chart on a page:** upload it (no `overwrite`), then add
   `![](<Chart name.svg>)` with `confluence_update_section` or
   `confluence_append_to_page`.
+- **Into a draw.io diagram:** the user does this step, because a draw.io
+  diagram only refreshes its picture on the page when it is saved in the
+  draw.io editor. Tell them: open the `.drawio` file in Notepad and copy it
+  all; on the page, edit (or add) the draw.io diagram; **Extras > Edit
+  Diagram**, replace everything in the box with what they copied, **OK**, then
+  **Save**. (**File > Import from > Device** with the file also works.) Do not
+  upload the `.drawio` file over a draw.io diagram's attachment: the page
+  would keep showing the old picture.
 
 ## Limits
 

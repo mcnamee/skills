@@ -16,9 +16,10 @@ USAGE
 
     python orgchart.py chart.json -o "H:\\Eva\\documents\\images\\orgchart.svg"
     python orgchart.py chart.json --overwrite     replace an existing SVG
+    python orgchart.py chart.json --drawio        also write "chart.drawio"
     python orgchart.py --sample sample.json       write a worked example JSON
 
-An existing SVG is never replaced without --overwrite. Messages go to stderr;
+An existing SVG (or .drawio) is never replaced without --overwrite. Messages go to stderr;
 exit code 0 = written, 1 = could not read/write a file, 2 = bad data.
 
 INPUT (JSON, UTF-8)
@@ -105,6 +106,20 @@ text (estimated - SVG cannot wrap or measure text), the height to the largest
 team. Teams sit in one row, so a chart of more than about eight teams gets
 wide; split it (one chart per leadership box) rather than shrinking it.
 
+DRAW.IO
+-------
+--drawio also writes the same chart as a draw.io (diagrams.net) diagram,
+"<name>.drawio" beside the SVG, in which every box, line, chip and piece of
+text is its own editable shape. It is plain XML (a bare <mxGraphModel>).
+To put it on a Confluence page:
+  1. Add a draw.io diagram to the page (or edit an existing one).
+  2. Extras > Edit Diagram, select everything in the box, and replace it with
+     the contents of the .drawio file (open it in Notepad, Ctrl+A, Ctrl+C).
+  3. OK, then Save. Saving is what makes draw.io refresh the page's preview.
+File > Import from > Device, choosing the .drawio file, also works. The
+background is a locked shape (Arrange > Unlock to move it). Text uses HTML
+labels, so draw.io's text editor keeps the letter-spacing.
+
 FONTS
 -----
 No font is embedded (the endpoint is offline, and an SVG shown through an
@@ -115,8 +130,9 @@ estimated for Segoe UI with room to spare.
 TESTING
 -------
     python orgchart.py --sample sample.json
-    python orgchart.py sample.json
+    python orgchart.py sample.json --drawio
     start sample.svg            (opens it in the default browser)
+    notepad sample.drawio       (paste into draw.io as under DRAW.IO)
 
 The sample reproduces the reference design: a director, two technical
 directors and five teams.
@@ -633,6 +649,123 @@ class Svg:
                 _esc(text)))
 
 
+class DrawIo:
+    """
+    The same drawing as Svg, as draw.io (diagrams.net) cells, so the chart
+    can be pasted into a draw.io diagram and edited there: every box, line,
+    chip and piece of text is its own shape. Same methods and coordinates
+    as Svg; render() draws to both at once.
+
+    Text is a draw.io "text" shape with an HTML label, because only HTML
+    labels can carry the design's letter-spacing and exact font weight.
+    SVG places text by its baseline; draw.io places a box, so each text box
+    is set so its baseline lands where the SVG's does (about 0.97 em below
+    the top of a 1.2 em line, the line height draw.io uses).
+    """
+
+    def __init__(self, colours):
+        self.c = colours
+        self.cells = []
+
+    def _add(self, value, style, geometry, edge=False):
+        kind = 'edge="1"' if edge else 'vertex="1"'
+        self.cells.append(
+            '<mxCell id="c{}" value="{}" style="{}" {} parent="1">{}</mxCell>'
+            .format(len(self.cells) + 2, _esc(value), style, kind, geometry))
+
+    @staticmethod
+    def _box(x, y, w, h):
+        return ('<mxGeometry x="{}" y="{}" width="{}" height="{}" '
+                'as="geometry"/>'.format(_num(x), _num(y), _num(w), _num(h)))
+
+    @staticmethod
+    def _label(text, style):
+        """An HTML label: the text in a span carrying weight and spacing."""
+        return ('<span style="font-weight:{};letter-spacing:{}px">{}</span>'
+                .format(style["weight"], _num(style["spacing"]),
+                        _xml_escape(text)))
+
+    @staticmethod
+    def _font(style):
+        # Commas, not quotes: a draw.io style value cannot hold a quote, and
+        # an unquoted CSS family list is valid.
+        return ("Consolas,Courier New,monospace" if style["font"] == "mono"
+                else "Segoe UI,Helvetica,Arial,sans-serif")
+
+    def rect(self, x, y, w, h, fill, stroke=None, rx=0, stroke_w=STROKE):
+        shape = ("rounded=1;absoluteArcSize=1;arcSize={};".format(_num(2 * rx))
+                 if rx else "rounded=0;")
+        self._add("", "{}html=1;fillColor={};strokeColor={};strokeWidth={};"
+                  .format(shape, fill, stroke or "none", _num(stroke_w)),
+                  self._box(x, y, w, h))
+
+    def chip(self, x, y, text, colours, anchor="start"):
+        # One shape holding its own label, so it moves and recolours as one.
+        w = chip_width(text)
+        if anchor == "end":
+            x -= w
+        elif anchor == "middle":
+            x -= w / 2.0
+        fill, border, ink = colours
+        self._add(self._label(text, CHIP),
+                  "rounded=1;absoluteArcSize=1;arcSize={};html=1;"
+                  "whiteSpace=nowrap;fillColor={};strokeColor={};strokeWidth=1;"
+                  "fontColor={};fontFamily={};fontSize={};align=center;"
+                  "verticalAlign=middle;spacing=0;spacingLeft={};".format(
+                      _num(2 * CHIP_RX), fill, border, ink, self._font(CHIP),
+                      CHIP["size"], _num(CHIP["spacing"])),
+                  self._box(x, y, w, CHIP_H))
+
+    def line(self, x1, y1, x2, y2, colour, dashed=False):
+        self.polyline([(x1, y1), (x2, y2)], colour, dashed)
+
+    def polyline(self, points, colour, dashed=False):
+        (x1, y1), (x2, y2) = points[0], points[-1]
+        middle = "".join('<mxPoint x="{}" y="{}"/>'.format(_num(x), _num(y))
+                         for x, y in points[1:-1])
+        geometry = (
+            '<mxGeometry relative="1" as="geometry">'
+            '<mxPoint x="{}" y="{}" as="sourcePoint"/>'
+            '<mxPoint x="{}" y="{}" as="targetPoint"/>{}</mxGeometry>'.format(
+                _num(x1), _num(y1), _num(x2), _num(y2),
+                '<Array as="points">{}</Array>'.format(middle) if middle else ""))
+        self._add("", "endArrow=none;startArrow=none;html=1;rounded=0;"
+                  "strokeColor={};strokeWidth={};{}".format(
+                      colour, _num(STROKE),
+                      "dashed=1;dashPattern=2 2;" if dashed else ""),
+                  geometry, edge=True)
+
+    def text(self, x, y, text, style, colour, anchor="start"):
+        if not text:
+            return
+        w = text_width(text, style) + 4      # a little slack against wrapping
+        h = style["size"] * 1.2
+        if anchor == "middle":
+            x += style["spacing"] / 2.0 - w / 2.0
+        elif anchor == "end":
+            x += style["spacing"] - w
+        align = {"start": "left", "middle": "center", "end": "right"}[anchor]
+        self._add(self._label(text, style),
+                  "text;html=1;whiteSpace=nowrap;align={};verticalAlign=top;"
+                  "spacing=0;fontFamily={};fontSize={};fontColor={};"
+                  "strokeColor=none;fillColor=none;connectable=0;".format(
+                      align, self._font(style), style["size"], colour),
+                  self._box(x, y - style["size"] * 0.97, w, h))
+
+
+class _Both:
+    """Sends every drawing call to two canvases (the SVG and the draw.io)."""
+
+    def __init__(self, *canvases):
+        self.canvases = canvases
+
+    def __getattr__(self, name):
+        def call(*args, **kwargs):
+            for canvas in self.canvases:
+                getattr(canvas, name)(*args, **kwargs)
+        return call
+
+
 def _team_count(team, mode):
     people = team["leads"] + team["members"]
     if mode == "all":
@@ -754,7 +887,10 @@ def layout_columns(chart, m):
 
 
 def render(chart):
-    """The chart as an SVG document (str), plus notes for the caller."""
+    """
+    The chart as (SVG document, draw.io document, notes for the caller).
+    Both documents come from the same drawing pass, so they always match.
+    """
     c = THEMES[chart["theme"]]
     m = measure(chart)
     card_x, lead_cx, content_w = layout_columns(chart, m)
@@ -773,7 +909,8 @@ def render(chart):
     card_x = [offset + x for x in card_x]
     lead_cx = [offset + x for x in lead_cx]
 
-    svg = Svg(c)
+    svg_out, drawio_out = Svg(c), DrawIo(c)
+    svg = _Both(svg_out, drawio_out)
     teams, leaders = chart["teams"], chart["leadership"]
 
     # Vertical positions.
@@ -921,7 +1058,25 @@ def render(chart):
              desc=_esc("{} people in {} team{}{}".format(
                  people, len(teams), "" if len(teams) == 1 else "s",
                  ", as of " + chart["as_of"].title() if chart["as_of"] else "")))
-    doc = head + "\n".join(svg.parts) + "\n</svg>\n"
+    doc = head + "\n".join(svg_out.parts) + "\n</svg>\n"
+
+    # draw.io: a bare <mxGraphModel>, the form its Extras > Edit Diagram
+    # dialog shows and accepts, and which File > Import also opens. The
+    # background is a locked rectangle (cell c1) under everything, so it
+    # cannot be dragged off by accident and shows wherever the diagram does.
+    background = (
+        '<mxCell id="c1" value="" style="rounded=0;html=1;fillColor={};'
+        'strokeColor=none;locked=1;" vertex="1" parent="1">'
+        '<mxGeometry x="0" y="0" width="{}" height="{}" as="geometry"/>'
+        '</mxCell>'.format(c["bg"], _num(width), _num(height)))
+    drawio_doc = (
+        '<mxGraphModel dx="0" dy="0" grid="0" gridSize="10" guides="1" '
+        'tooltips="1" connect="0" arrows="0" fold="1" page="0" pageScale="1" '
+        'pageWidth="{w}" pageHeight="{h}" background="{bg}" math="0" '
+        'shadow="0">\n<root>\n<mxCell id="0"/>\n<mxCell id="1" parent="0"/>\n'
+        '{cells}\n</root>\n</mxGraphModel>\n').format(
+            w=_num(width), h=_num(height), bg=c["bg"],
+            cells="\n".join([background] + drawio_out.cells))
 
     notes = {
         "width": round(width), "height": round(height), "people": people,
@@ -932,7 +1087,7 @@ def render(chart):
         "card_w": m["card_w"], "widened": m["widened"],
         "locations": len(chart["loc_colours"]),
     }
-    return doc, notes
+    return doc, drawio_doc, notes
 
 
 # ---------------------------------------------------------------------------
@@ -1029,7 +1184,10 @@ def build_parser():
                         help="the SVG to write (default: the input's name "
                              "with .svg)")
     parser.add_argument("--overwrite", action="store_true",
-                        help="replace the output file if it already exists")
+                        help="replace the output file(s) if they already exist")
+    parser.add_argument("--drawio", action="store_true",
+                        help="also write a draw.io diagram (.drawio) beside "
+                             "the SVG, to paste into draw.io and edit")
     parser.add_argument("--sample", metavar="PATH",
                         help="write the worked example JSON to PATH and exit")
     return parser
@@ -1069,12 +1227,26 @@ def main(argv=None):
     except ChartError as e:
         err(str(e))
         return 2
-    doc, notes = render(chart)
+    doc, drawio_doc, notes = render(chart)
 
     output = args.output or os.path.splitext(args.input)[0] + ".svg"
+    drawio_path = os.path.splitext(output)[0] + ".drawio"
+    if args.drawio and not args.overwrite:
+        # Check both before writing either, so a refusal leaves no half pair.
+        taken = [p for p in (output, drawio_path) if os.path.exists(p)]
+        if taken:
+            err("{} already exist{}, so nothing was written. Re-run with "
+                "--overwrite to replace, or -o for another name.".format(
+                    " and ".join(taken), "s" if len(taken) == 1 else ""))
+            return 1
     code = write_file(output, doc, args.overwrite)
     if code:
         return code
+    if args.drawio:
+        code = write_file(drawio_path, drawio_doc, args.overwrite)
+        if code:
+            return code
+        err("wrote {} (draw.io diagram)".format(drawio_path))
     err("wrote {} ({} x {} px): {} people, {} team{}{}{}".format(
         output, notes["width"], notes["height"], notes["people"],
         notes["teams"], "" if notes["teams"] == 1 else "s",
