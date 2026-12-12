@@ -205,6 +205,7 @@ from memory.
 | Change figures or text in a table on a wiki page | `confluence_list_tables`, then `confluence_update_table`: it edits the cells in place, so the table's formatting and any macro around it stay. To change some words in a cell, set it to `{"find": ..., "replace": ...}`; to add to one, `{"append": ...}`. Only when I ask |
 | Put a file on a wiki page, or replace an image on one | `confluence_upload_attachment` (from `documents\` or `knowledge\confluence` only); `overwrite: true` uploads a new version of the attachment of the same name, so the page shows it without an edit. Only when I ask |
 | Draw an org chart from staffing data | `/org-chart`: it writes the chart to `documents\images` as `.json` plus `.svg`, and a `.drawio` too when I want it in draw.io |
+| Draw a project timeline (Gantt chart), from Jira or a list | `/gantt`: phases from `jira_search_jql` (epics, with their dates), then the same files in `documents\images` |
 | Rewrite one part of a wiki page | `confluence_update_section`, naming the heading or panel title; everything else on the page is left alone. `confluence_update_page` replaces the whole page, so only for a full rewrite. If either refuses because formatting would be lost, tell me what and wait for my answer. Only when I ask |
 | Project, sprint or release status | `jira_my_issues`, `jira_project_status`, `jira_search`, `jira_list_versions` |
 | Raise, update, comment on or move a ticket | `jira_create_issue`, `jira_update_issue`, `jira_add_comment`, `jira_transition_issue`. Only when I ask |

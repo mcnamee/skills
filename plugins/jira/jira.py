@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 r"""
-jira.py (v3.4.3) - A single-file MCP (Model Context Protocol) server for
+jira.py (v3.5.0) - A single-file MCP (Model Context Protocol) server for
 querying - and, when switched on, updating - Jira Data Center (v2 REST API)
 using only the Python 3 standard library.
 
@@ -17,6 +17,9 @@ exception, read once at startup by the TLS layer).
 Tools exposed (read / query, always):
   - jira_search           : free-text search for issues (safely quoted into JQL)
   - jira_search_jql       : advanced search using raw JQL
+                            (every search result also shows the issue's
+                            dates - Plans Target start / end and due date -
+                            and its parent or epic, when it has them)
   - jira_get_issue        : one issue in full (description, comments, optionally
                             the change history) by its key, e.g. PROJ-123,
                             plus Jira Plans' Target start / Target end and any
@@ -203,7 +206,7 @@ failed transfer" rule):
 
 # Semantic version of this server. Bump on EVERY change (see CLAUDE.md):
 # MAJOR = breaking config/tool change, MINOR = new feature, PATCH = fix.
-__version__ = "3.4.3"
+__version__ = "3.5.0"
 
 import argparse
 import base64
@@ -461,6 +464,8 @@ class JiraClient:
                 raise ValueError("{} must be a field id like customfield_12001, "
                                  "not {!r}".format(TARGET_FIELDS[which][2], fid))
         self._targets = None          # cache: {"start": field|None, "end": ...}
+        self._epic_link = False       # cache: the Epic Link field id, None if
+                                      # absent (False = not looked up yet)
 
         # Optional project-key allowlist confining every tool.
         self.projects = []
@@ -768,10 +773,10 @@ class JiraClient:
             return value.get(sub) or value.get("displayName") or default
         return value or default
 
-    def _render_issue_line(self, issue):
+    def _render_issue_line(self, issue, targets=None, epic_link=None):
         fields = issue.get("fields") or {}
         assignee = fields.get("assignee") or {}
-        return (
+        text = (
             "- {key}  [{itype}] {status} / {priority}\n"
             "    summary : {summary}\n"
             "    assignee: {assignee}   updated: {updated}".format(
@@ -784,22 +789,76 @@ class JiraClient:
                 updated=_fmt_when(fields.get("updated")),
             )
         )
+        # Dates and hierarchy, each line only when the issue has something
+        # to show, so an issue without them reads exactly as before 3.5.0.
+        def target(which):
+            field = (targets or {}).get(which)
+            value = fields.get(field["id"]) if field else None
+            return _date_part(value) if value else ""
+        start, end = target("start"), target("end")
+        due = _date_part(fields.get("duedate")) if fields.get("duedate") else ""
+        if start or end or due:
+            text += "\n    dates   : start {} -> end {}   due {}".format(
+                start or "-", end or "-", due or "-")
+        parent = (fields.get("parent") or {}).get("key")
+        epic = fields.get(epic_link) if epic_link else None
+        links = []
+        if parent:
+            links.append("parent {}".format(parent))
+        if isinstance(epic, str) and epic:
+            links.append("epic {}".format(epic))
+        if links:
+            text += "\n    belongs : " + "   ".join(links)
+        return text
+
+    def _epic_link_field(self):
+        """
+        The id of Jira Software's 'Epic Link' field (how a story names its
+        epic on Data Center), or None when this Jira has none. Looked up once;
+        a failed lookup is logged and treated as none, so it can never cost
+        the user a search.
+        """
+        if self._epic_link is False:
+            try:
+                match = [f for f in self._field_catalogue()
+                         if (f.get("schema") or {}).get("custom")
+                         == "com.pyxis.greenhopper.jira:gh-epic-link"]
+                self._epic_link = match[0]["id"] if len(match) == 1 else None
+            except JiraError as e:
+                log("could not look up the Epic Link field: {}".format(e))
+                return None
+        return self._epic_link
 
     # -- queries --------------------------------------------------------------
 
-    SEARCH_FIELDS = "summary,status,assignee,priority,issuetype,updated"
+    SEARCH_FIELDS = "summary,status,assignee,priority,issuetype,updated,duedate,parent"
 
     def search(self, jql, limit):
         """Run a JQL query against the search endpoint."""
+        fields = self.SEARCH_FIELDS
+        # Plans target dates and the Epic Link, when this Jira has them; as in
+        # get_issue, a failed lookup only leaves them out.
+        try:
+            targets = self._target_fields()
+        except JiraError as e:
+            log("could not look up the Jira Plans target fields: {}".format(e))
+            targets = None
+        for field in (targets or {}).values():
+            if field:
+                fields += "," + field["id"]
+        epic_link = self._epic_link_field()
+        if epic_link:
+            fields += "," + epic_link
         params = {
             "jql": jql,
             "maxResults": limit,
-            "fields": self.SEARCH_FIELDS,
+            "fields": fields,
         }
         data = self._get("/rest/api/2/search", params)
         issues = data.get("issues") or []
         total = data.get("total", len(issues))
-        lines = [self._render_issue_line(issue) for issue in issues]
+        lines = [self._render_issue_line(issue, targets, epic_link)
+                 for issue in issues]
         header = "Found {} issue(s) (showing {}) for JQL: {}".format(
             total, len(lines), jql
         )
@@ -1577,7 +1636,9 @@ def read_tool_definitions():
             "description": (
                 "Search Jira issues by free text (matched against summary, "
                 "description and comments). Returns issue keys, summaries, "
-                "types, statuses, priorities and assignees. Use "
+                "types, statuses, priorities and assignees, plus each issue's "
+                "dates (Plans Target start/end, due date) and its parent or "
+                "epic when it has them. Use "
                 "'jira_get_issue' afterwards to read an issue in full. "
                 "Optionally restrict to one project key."
             ),
@@ -1606,8 +1667,12 @@ def read_tool_definitions():
                 "Search Jira using a raw JQL query for advanced filtering. "
                 "Examples: 'project = ABC AND status = \"In Progress\"', "
                 "'labels = security AND updated >= -14d ORDER BY updated DESC', "
-                "'fixVersion = \"2.4\" AND resolution = Done'. Returns issue "
-                "keys, summaries, statuses and assignees."
+                "'fixVersion = \"2.4\" AND resolution = Done', "
+                "'issuetype = Epic AND project = ABC' (an epic's stories: "
+                "'\"Epic Link\" = ABC-1'). Returns issue keys, summaries, "
+                "statuses and assignees, plus each issue's dates (Plans "
+                "Target start/end, due date) and its parent or epic when it "
+                "has them."
             ),
             "inputSchema": {
                 "type": "object",

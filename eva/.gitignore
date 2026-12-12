@@ -32,5 +32,6 @@
 !/.claude/settings.example.json
 !/.claude/skills/*/SKILL.md
 !/.claude/skills/org-chart/orgchart.py
+!/.claude/skills/gantt/gantt.py
 !/.claude/agents/*.md
 !.gitignore

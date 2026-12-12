@@ -39,6 +39,10 @@ block, then a restart) turns it on. Do not work around it.
    keywords from the problem description.
 3. Time-boxed or precise questions → `jira_search_jql`, e.g.
    `project = ABC AND resolved >= -7d ORDER BY resolved DESC`.
+   Search results carry a `dates` line (Plans Target start -> end, due date)
+   and a `belongs` line (parent, epic) when the issue has them, so a timeline
+   or "what is due when" question rarely needs `jira_get_issue` per issue.
+   An epic's stories: `"Epic Link" = ABC-1`.
 4. Deep-dive on one ticket → `jira_get_issue` (add the changelog only when
    the user asks who changed what).
    Custom fields show under "Extra fields" only when the user has listed them

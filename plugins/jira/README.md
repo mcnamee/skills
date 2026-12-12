@@ -8,7 +8,7 @@ issue.
 
 | | |
 |---|---|
-| **Server** | `jira.py` v3.4.3 |
+| **Server** | `jira.py` v3.5.0 |
 | **pip install** | _none_ — standard library only (HTTP via stdlib `urllib`) |
 | **Platform** | any |
 | **Writes to disk** | no |
@@ -67,8 +67,8 @@ completely (a window reload is not enough) and reopen it. Check it took in a
 
 | Tool | Does |
 |---|---|
-| `jira_search` | Free-text search (safely quoted into JQL) |
-| `jira_search_jql` | Advanced search with raw JQL |
+| `jira_search` | Free-text search (safely quoted into JQL). Each result also shows its dates and parent or epic, when it has them (see [Dates in search results](#dates-in-search-results)) |
+| `jira_search_jql` | Advanced search with raw JQL; results as for `jira_search` |
 | `jira_get_issue` | One issue in full: fields, description, comments, optionally the change history, Jira Plans target start/end dates, plus any custom fields listed in `JIRA_EXTRA_FIELDS` |
 | `jira_my_issues` | Issues assigned to you |
 | `jira_project_status` | Health summary of one project |
@@ -105,6 +105,28 @@ completely (a window reload is not enough) and reopen it. Check it took in a
 - A comment added alongside a transition is posted separately after the move,
   because Jira refuses a comment inside a transition that has no screen.
 
+## Dates in search results
+
+Since 3.5.0, `jira_search`, `jira_search_jql`, `jira_my_issues` and the top
+issues in `jira_project_status` show up to two extra lines per issue, only when
+the issue has something to put on them:
+
+```
+    dates   : start 2026-01-10 -> end 2026-02-12   due -
+    belongs : parent ABC-12   epic ABC-1
+```
+
+- **start / end** are Jira Plans' Target start / Target end (found
+  automatically, as below); **due** is the due date.
+- **parent** is a sub-task's parent; **epic** is the Epic Link, which is how a
+  story names its epic on Data Center.
+
+That is enough to build a timeline from one or two searches (the `/gantt`
+skill does), e.g. `issuetype = Epic AND project = ABC ORDER BY "Target start"`
+for the phases, then `"Epic Link" in (ABC-1, ABC-2)` for what sits under each.
+If the field lookup fails (a locked-down account, say), the search still runs
+without the dates.
+
 ## Jira Plans target dates
 
 Jira Plans (Advanced Roadmaps) keeps an issue's schedule in two custom fields,
@@ -113,6 +135,7 @@ Jira Plans (Advanced Roadmaps) keeps an issue's schedule in two custom fields,
 - **Reading:** `jira_get_issue` shows them on their own line whenever your Jira
   has them, with no setting needed:
   `Target    : 2026-11-01 -> 2026-12-20   (Jira Plans start -> end)`
+- **In search results** (3.5.0): see [Dates in search results](#dates-in-search-results).
 - **Writing** *(writing on)*: `jira_create_issue` and `jira_update_issue` take
   `target_start` and `target_end`. The plugin finds the fields itself (by the
   field type Plans registers, then by name), so there are no ids to look up.
@@ -158,7 +181,7 @@ Extra fields:
   cascading select as `Parent / Child`), a user's display name, a list joined
   with commas, a sprint's name, `5` rather than `5.0`. Anything else is shown
   as compact JSON, and each value is capped at 500 characters.
-- Search results stay one line per issue and do not include these fields. To
+- Search results do not include these fields. To
   *filter* on a custom field, use JQL in `jira_search_jql`, e.g.
   `cf[10010] = "Blue"` or `"Story Points" > 3`.
 
